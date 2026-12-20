@@ -2,10 +2,9 @@ import h5py
 import numpy as np
 from src.loading import scalar
 
-# These .mat files are MATLAB 7.3 (HDF5-based), which scipy.io.loadmat can't
-# read -- h5py is used instead. Groups are MATLAB structs, Datasets with a
-# reference dtype are MATLAB cell arrays (pointing into the shared '#refs#'
-# pool), and 'char' datasets are stored as uint16 codepoints.
+# These .mat files are MATLAB 7.3 (HDF5-based). Groups are MATLAB structs,
+# Datasets with a reference dtype are MATLAB cell arrays (pointing into the
+# shared '#refs#' pool), and 'char' datasets are stored as uint16 codepoints.
 
 _REF_DTYPE = h5py.special_dtype(ref=h5py.Reference)
 
@@ -61,8 +60,6 @@ def inspect_markers(filepath):
             print()
 
 
-#inspect_markers("data/raw/S1.mat")
-
 def inspect_hdf5(filepath):
     with h5py.File(filepath, 'r') as f:
         
@@ -75,26 +72,6 @@ def inspect_hdf5(filepath):
         
         f.visititems(print_item)
 
-#inspect_hdf5('data/raw/S1.mat')
-
-
-'''
-with h5py.File('data/raw/S1.mat', 'r') as f:
-    # Get a reference to the first trial
-    trial_ref = f['trials'][0, 0]   # cell array reference
-    trial = f[trial_ref]
-    
-    print("Trial 0 keys:", list(trial.keys()))
-    
-    # Print shape of each field
-    for key in trial.keys():
-        item = trial[key]
-        if isinstance(item, h5py.Dataset):
-            print(f"  {key}: shape={item.shape}, dtype={item.dtype}")
-            # Print a small sample if it looks like scalars or labels
-            if item.size < 20:
-                print(f"    values: {item[()]}")
-'''
 
 with h5py.File('data/raw/S1.mat', 'r') as f:
     trial_ref = f['trials'][0, 0]
