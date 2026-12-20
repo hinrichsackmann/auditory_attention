@@ -8,11 +8,11 @@ from typing import Optional, Sequence, Union
 import mne
 import numpy as np
 
-from loading import _ANALYSIS_RESAMPLE_FREQ, load_subject_trials
+from loading import _ANALYSIS_BAND_HZ, _ANALYSIS_RESAMPLE_FREQ, load_subject_trials
 
 _FILTER_PARAMS = {
     "ica_prep": {"l_freq": 1.0, "h_freq": None},
-    "analysis": {"l_freq": 1.0, "h_freq": 8.0},
+    "analysis": {"l_freq": _ANALYSIS_BAND_HZ[0], "h_freq": _ANALYSIS_BAND_HZ[1]},
 }
 
 # The source .mat files are already hardware/amplifier high-pass filtered at

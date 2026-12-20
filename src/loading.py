@@ -15,17 +15,29 @@ from typing import Union
 import h5py
 import librosa
 import mne
+import re
+
 import numpy as np
 from scipy.signal import butter, hilbert, resample_poly, sosfiltfilt
 
 _ENVELOPE_BAND_HZ = (80, 3000)
 _ENVELOPE_FILTER_ORDER = 4
+# Power-law compression exponent applied to the Hilbert envelope (Biesmans et
+# al. 2016, the paper that introduced this dataset).
+_ENVELOPE_POWER = 0.6
 
 # EEG is resampled to this rate for analysis (see preprocessing.filter_raw's
 # "analysis" kind); envelopes default to the same rate so they line up with
 # the cleaned EEG. Kept here (not in preprocessing.py) since preprocessing.py
 # already imports from loading.py, and this avoids a circular import.
 _ANALYSIS_RESAMPLE_FREQ = 64.0
+
+# Analysis band shared by the EEG (preprocessing.filter_raw "analysis") and
+# the envelopes, so both are filtered identically. The 0.5 Hz lower
+# transition band matches filter_raw's (1 Hz cutoff minus the 0.5 Hz
+# hardware high-pass).
+_ANALYSIS_BAND_HZ = (1.0, 8.0)
+_ANALYSIS_L_TRANS_HZ = 0.5
 
 _INTERNAL_GROUPS = {"#refs#"}
 _REF_DTYPE = h5py.special_dtype(ref=h5py.Reference)
@@ -205,15 +217,36 @@ def decode_str(arr) -> str:
 
 
 def _extract_envelope(audio: np.ndarray, audio_fs: float, target_fs: float) -> np.ndarray:
-    """Bandpass (80-3000 Hz, 4th-order Butterworth) -> Hilbert envelope -> resample."""
+    """Bandpass (80-3000 Hz, 4th-order Butterworth) -> Hilbert envelope ->
+    power-law (^0.6) -> resample -> 1-8 Hz FIR band-pass (same as the EEG)."""
     sos = butter(_ENVELOPE_FILTER_ORDER, _ENVELOPE_BAND_HZ, btype="bandpass",
                  fs=audio_fs, output="sos")
     filtered = sosfiltfilt(sos, audio)
-    envelope = np.abs(hilbert(filtered))
+    envelope = np.abs(hilbert(filtered)) ** _ENVELOPE_POWER
 
     g = gcd(round(target_fs), round(audio_fs))
     up, down = round(target_fs) // g, round(audio_fs) // g
-    return resample_poly(envelope, up, down)
+    envelope = resample_poly(envelope, up, down)
+
+    return mne.filter.filter_data(envelope.astype(np.float64), target_fs,
+                                  l_freq=_ANALYSIS_BAND_HZ[0], h_freq=_ANALYSIS_BAND_HZ[1],
+                                  l_trans_bandwidth=_ANALYSIS_L_TRANS_HZ,
+                                  fir_design="firwin", verbose=False)
+
+
+def _dry_name(stim_name: str) -> str:
+    """Map a presented stimulus filename to its clean 'dry' version, from which
+    envelopes are extracted (dataset README)."""
+    return stim_name.replace("_hrtf", "_dry")
+
+
+def _story_part(stim_name: str) -> int:
+    """Story part (1-4) of a stimulus filename, e.g. ``rep_part3_track1_dry.wav`` -> 3.
+    Repetition clips share the part number of the story they repeat."""
+    match = re.search(r"part(\d+)", stim_name)
+    if match is None:
+        raise ValueError(f"no part number in stimulus name {stim_name!r}")
+    return int(match.group(1))
 
 
 def load_trial(filepath: Union[str, Path], trial_idx: int,
@@ -231,7 +264,8 @@ def load_trial(filepath: Union[str, Path], trial_idx: int,
         (``data/raw/stimuli``).
     extract_envelope : if True (default), the attended/unattended audio is
         bandpass filtered (80-3000 Hz, 4th-order Butterworth), Hilbert-
-        enveloped, and resampled to `target_fs`, truncated to match the
+        enveloped, power-law compressed (^0.6), resampled to `target_fs`,
+        band-passed to 1-8 Hz like the EEG, and truncated to match the
         trial's EEG duration per the README (audio runs longer than the EEG
         per trial). If False, the raw loaded audio is returned instead, for
         debugging.
@@ -259,7 +293,9 @@ def load_trial(filepath: Union[str, Path], trial_idx: int,
     dict with keys ``eeg`` (64, n_samples, in microvolts as stored, in the
     standard BioSemi 10-20 channel order matching MNE's "biosemi64" montage
     -- see `preprocessing.make_raw`), ``fs``, ``attended_track``,
-    ``attended_ear``, ``trial_id``, ``subject``, the two stimulus filenames,
+    ``attended_ear``, ``trial_id``, ``subject``, ``part`` (story part 1-4),
+    ``repetition``, the two presented stimulus filenames (audio is always
+    loaded from their ``_dry`` versions, per the README),
     and either ``envelope_attended``/``envelope_unattended`` (n_samples, at
     ``envelope_fs``) when `extract_envelope` is True, or
     ``audio_attended``/``audio_unattended``/``audio_fs`` when False.
@@ -275,6 +311,7 @@ def load_trial(filepath: Union[str, Path], trial_idx: int,
         attended_ear = decode_str(trial["attended_ear"][()])
         trial_id = int(scalar(trial["TrialID"]))
         subject = decode_str(trial["subject"][()])
+        repetition = bool(scalar(trial["repetition"]))
         trigger_alignment_shift = int(scalar(trial["RawData"]["TriggerAlignmentShift"]))
 
         stim_names = [decode_str(f[trial["stimuli"][0, i]][()]) for i in (0, 1)]
@@ -286,8 +323,8 @@ def load_trial(filepath: Union[str, Path], trial_idx: int,
     attended_name = stim_names[attended_idx]
     unattended_name = stim_names[1 - attended_idx]
 
-    audio_attended, audio_fs = librosa.load(stimuli_dir / attended_name, sr=None)
-    audio_unattended, _ = librosa.load(stimuli_dir / unattended_name, sr=None)
+    audio_attended, audio_fs = librosa.load(stimuli_dir / _dry_name(attended_name), sr=None)
+    audio_unattended, _ = librosa.load(stimuli_dir / _dry_name(unattended_name), sr=None)
 
     result = {
         "eeg": eeg,
@@ -296,6 +333,8 @@ def load_trial(filepath: Union[str, Path], trial_idx: int,
         "attended_ear": attended_ear,
         "trial_id": trial_id,
         "subject": subject,
+        "part": _story_part(attended_name),
+        "repetition": repetition,
         "audio_attended_file": attended_name,
         "audio_unattended_file": unattended_name,
     }

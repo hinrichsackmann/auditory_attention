@@ -37,6 +37,7 @@ def _write_trial_group(parent: h5py.Group, name: str, *, trial_id: int, subject:
     trial.create_dataset("attended_ear", data=_encode_str(attended_ear))
     trial.create_dataset("TrialID", data=np.array([[float(trial_id)]]))
     trial.create_dataset("subject", data=_encode_str(subject))
+    trial.create_dataset("repetition", data=np.array([[0.0]]))
 
     stim0 = trial.create_dataset(f"{name}_stim0", data=_encode_str(stim_names[0]))
     stim1 = trial.create_dataset(f"{name}_stim1", data=_encode_str(stim_names[1]))
@@ -69,12 +70,14 @@ def synthetic_mat_file(tmp_path):
     stimuli_dir = tmp_path / "stimuli"
     stimuli_dir.mkdir()
 
-    stim_names = ("stim_a.wav", "stim_b.wav")
+    # Presented files are HRTF versions; load_trial must read the _dry ones.
+    stim_names = ("part1_track1_hrtf.wav", "part1_track2_hrtf.wav")
     rng = np.random.default_rng(0)
     n_audio_samples = int(audio_duration_s * audio_fs)
     for name in stim_names:
-        audio = rng.standard_normal(n_audio_samples).astype(np.float32) * 0.1
-        wavfile.write(stimuli_dir / name, audio_fs, audio)
+        for version in (name, name.replace("_hrtf", "_dry")):
+            audio = rng.standard_normal(n_audio_samples).astype(np.float32) * 0.1
+            wavfile.write(stimuli_dir / version, audio_fs, audio)
 
     mat_path = tmp_path / "S_test.mat"
     with h5py.File(mat_path, "w") as f:
